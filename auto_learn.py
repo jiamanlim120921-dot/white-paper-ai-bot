@@ -1,8 +1,10 @@
 import json, os, random, re, urllib.request, urllib.parse
 import feedparser
-from huggingface_hub import HfApi, InferenceClient
+import torch
+from huggingface_hub import HfApi
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
-# 1. 自动读取 GitHub 保险箱里的 HF_TOKEN 并连接你的私人 Hugging Face 仓库
+# 1. 连接你的私人 Hugging Face 仓库
 HF_TOKEN = os.environ.get("HF_TOKEN")
 api = HfApi(token=HF_TOKEN)
 username = api.whoami()["name"]
@@ -11,7 +13,7 @@ MEMORY_FILENAME = "white_paper_brain.json"
 
 api.create_repo(repo_id=REPO_ID, repo_type="model", private=True, exist_ok=True)
 
-# 2. 从 Hugging Face 私人仓库下载最新记忆档案
+# 2. 下载最新记忆档案
 try:
     local_path = api.hf_hub_download(repo_id=REPO_ID, filename=MEMORY_FILENAME, repo_type="model")
     with open(local_path, "r", encoding="utf-8") as f:
@@ -32,7 +34,7 @@ NEWS_RSS = [
 def explore_world():
     if target_kw and target_kw not in explored_list:
         url = WIKI_API + "summary/" + urllib.parse.quote(target_kw)
-        req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.1'})
+        req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.2'})
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
@@ -54,7 +56,7 @@ def explore_world():
         pass
 
     url = WIKI_API + "random/summary"
-    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.1'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.2'})
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode('utf-8'))
         title = data.get("title", "未知词条")
@@ -62,14 +64,16 @@ def explore_world():
 
 source_label, raw_title, raw_info = explore_world()
 
-# 4. 自动轮询 Hugging Face 最新可用免费推理大脑（带防报错备用链）
-CANDIDATE_MODELS = [
-    "Qwen/Qwen2.5-72B-Instruct",
-    "Qwen/Qwen3-8B",
-    "meta-llama/Llama-3.2-3B-Instruct",
-    "mistralai/Mistral-7B-Instruct-v0.3",
-    "google/gemma-2-9b-it"
-]
+# 4. 直接加载你私人仓库里的专属模型进行独立思考（带原生底座自动兜底）
+try:
+    print(f"🧠 正在唤醒你的专属进化大脑：{REPO_ID} ...")
+    tokenizer = AutoTokenizer.from_pretrained(REPO_ID, token=HF_TOKEN)
+    model = AutoModelForCausalLM.from_pretrained(REPO_ID, token=HF_TOKEN, dtype=torch.float32)
+except Exception:
+    print("🌱 尚未检测到完整合并模型，使用原生 Qwen 1.5B 底座进行探索...")
+    FALLBACK_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
+    tokenizer = AutoTokenizer.from_pretrained(FALLBACK_MODEL)
+    model = AutoModelForCausalLM.from_pretrained(FALLBACK_MODEL, dtype=torch.float32)
 
 sys_p = (
     "你是一个正在24小时无人值守自主认识世界的白纸AI。阅读新信息后完成两件事：\n"
@@ -81,20 +85,11 @@ messages = [
     {"role": "system", "content": sys_p},
     {"role": "user", "content": f"【标题】：{raw_title}\n【内容】：{raw_info[:400]}"}
 ]
-
-reply = None
-for m_id in CANDIDATE_MODELS:
-    try:
-        client = InferenceClient(model=m_id, token=HF_TOKEN)
-        resp = client.chat_completion(messages=messages, max_tokens=150, temperature=0.7)
-        reply = resp.choices[0].message.content.strip()
-        print(f"🧠 成功连接云端推理大脑：{m_id}")
-        break
-    except Exception as e:
-        print(f"⚠️ {m_id} 暂不可用，自动切换下一个备用大脑...")
-
-if not reply:
-    raise RuntimeError("所有候选云端推理模型均暂未响应，请检查 Hugging Face 账号 Inference Providers 设置。")
+text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+inputs = tokenizer([text], return_tensors="pt")
+with torch.no_grad():
+    out = model.generate(**inputs, max_new_tokens=120, temperature=0.7, repetition_penalty=1.15)
+reply = tokenizer.decode(out[0][inputs.input_ids.shape[1]:], skip_special_tokens=True).strip()
 
 thought, next_kw = reply, None
 for line in reply.split("\n"):
@@ -126,4 +121,3 @@ api.upload_file(
     commit_message=f"Auto-learn cycle {brain['age_cycles']}: {raw_title}"
 )
 print(f"🌱 [第 {brain['age_cycles']} 次自动进化成功] {source_label} -> 感悟：{thought}")
-
