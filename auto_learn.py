@@ -9,10 +9,9 @@ username = api.whoami()["name"]
 REPO_ID = f"{username}/WhitePaperAI-1.5B-Evolved"
 MEMORY_FILENAME = "white_paper_brain.json"
 
-# 确保私人仓库存在
 api.create_repo(repo_id=REPO_ID, repo_type="model", private=True, exist_ok=True)
 
-# 2. 从 Hugging Face 私人仓库下载最新记忆档案（如果还没有就新建一张白纸）
+# 2. 从 Hugging Face 私人仓库下载最新记忆档案
 try:
     local_path = api.hf_hub_download(repo_id=REPO_ID, filename=MEMORY_FILENAME, repo_type="model")
     with open(local_path, "r", encoding="utf-8") as f:
@@ -33,7 +32,7 @@ NEWS_RSS = [
 def explore_world():
     if target_kw and target_kw not in explored_list:
         url = WIKI_API + "summary/" + urllib.parse.quote(target_kw)
-        req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.0'})
+        req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.1'})
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
@@ -55,7 +54,7 @@ def explore_world():
         pass
 
     url = WIKI_API + "random/summary"
-    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.0'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.1'})
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode('utf-8'))
         title = data.get("title", "未知词条")
@@ -63,19 +62,39 @@ def explore_world():
 
 source_label, raw_title, raw_info = explore_world()
 
-# 4. 调用 Hugging Face 云端大脑进行深度思考与好奇心提炼
-client = InferenceClient(model="Qwen/Qwen2.5-7B-Instruct", token=HF_TOKEN)
+# 4. 自动轮询 Hugging Face 最新可用免费推理大脑（带防报错备用链）
+CANDIDATE_MODELS = [
+    "Qwen/Qwen2.5-72B-Instruct",
+    "Qwen/Qwen3-8B",
+    "meta-llama/Llama-3.2-3B-Instruct",
+    "mistralai/Mistral-7B-Instruct-v0.3",
+    "google/gemma-2-9b-it"
+]
+
 sys_p = (
     "你是一个正在24小时无人值守自主认识世界的白纸AI。阅读新信息后完成两件事：\n"
     "1. 用自己的话总结核心事实与感悟（50字以内）。\n"
     "2. 从中挑出1个【不同于当前标题】的新名词作为下一步【好奇词】（2到5个字）。\n"
     "严格按两行输出：\n感悟：总结\n好奇词：新名词"
 )
-resp = client.chat_completion(
-    messages=[{"role": "system", "content": sys_p}, {"role": "user", "content": f"【标题】：{raw_title}\n【内容】：{raw_info[:400]}"}],
-    max_tokens=150, temperature=0.7
-)
-reply = resp.choices[0].message.content.strip()
+messages = [
+    {"role": "system", "content": sys_p},
+    {"role": "user", "content": f"【标题】：{raw_title}\n【内容】：{raw_info[:400]}"}
+]
+
+reply = None
+for m_id in CANDIDATE_MODELS:
+    try:
+        client = InferenceClient(model=m_id, token=HF_TOKEN)
+        resp = client.chat_completion(messages=messages, max_tokens=150, temperature=0.7)
+        reply = resp.choices[0].message.content.strip()
+        print(f"🧠 成功连接云端推理大脑：{m_id}")
+        break
+    except Exception as e:
+        print(f"⚠️ {m_id} 暂不可用，自动切换下一个备用大脑...")
+
+if not reply:
+    raise RuntimeError("所有候选云端推理模型均暂未响应，请检查 Hugging Face 账号 Inference Providers 设置。")
 
 thought, next_kw = reply, None
 for line in reply.split("\n"):
@@ -86,7 +105,7 @@ for line in reply.split("\n"):
         if 1 < len(kw) <= 8 and kw not in raw_title and kw not in explored_list:
             next_kw = kw
 
-# 5. 更新记忆档案并自动推送回你的 Hugging Face 私人仓库！
+# 5. 更新记忆档案并自动推送回你的 Hugging Face 私人仓库
 if raw_title not in explored_list: explored_list.append(raw_title)
 if target_kw and target_kw not in explored_list: explored_list.append(target_kw)
 
@@ -107,3 +126,4 @@ api.upload_file(
     commit_message=f"Auto-learn cycle {brain['age_cycles']}: {raw_title}"
 )
 print(f"🌱 [第 {brain['age_cycles']} 次自动进化成功] {source_label} -> 感悟：{thought}")
+
