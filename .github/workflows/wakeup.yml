@@ -1,0 +1,28 @@
+name: WhitePaper AI 24x7 Auto Learning
+
+on:
+  schedule:
+    # 每 15 分钟自动唤醒一次（UTC 时间）
+    - cron: '*/15 * * * *'
+  # 允许你随时在网页上手动点一下测试运行
+  workflow_dispatch:
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: pip install huggingface_hub feedparser
+
+      - name: 唤醒白纸 AI 上网学习一次
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python auto_learn.py
