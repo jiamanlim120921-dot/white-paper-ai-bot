@@ -13,7 +13,13 @@ MEMORY_FILENAME = "white_paper_brain.json"
 
 api.create_repo(repo_id=REPO_ID, repo_type="model", private=True, exist_ok=True)
 
-# 2. 下载最新记忆档案
+# 2. 读取你在 GitHub 设置的“指定学习方向清单”（target_topics.txt）
+target_directions = []
+if os.path.exists("target_topics.txt"):
+    with open("target_topics.txt", "r", encoding="utf-8") as f:
+        target_directions = [line.strip() for line in f if line.strip()]
+
+# 3. 下载最新记忆档案
 try:
     local_path = api.hf_hub_download(repo_id=REPO_ID, filename=MEMORY_FILENAME, repo_type="model")
     with open(local_path, "r", encoding="utf-8") as f:
@@ -24,28 +30,61 @@ except Exception:
 explored_list = brain.setdefault("explored_topics", [])
 target_kw = brain.get("next_curiosity")
 
-# 3. 外部世界感官：好奇心查维基百科 OR 抓最新实时新闻
+# 4. 智能探索引擎（优先执行定向学习任务，无任务则自由探索）
 WIKI_API = "https://" + "zh.wikipedia.org/api/rest_v1/page/"
-NEWS_RSS = [
-    "https://" + "https://google.com",
-    "https://" + "feeds.bbci.co.uk/zhongwen/simp/rss.xml"
-]
+
+def fetch_wiki_summary(keyword):
+    url = WIKI_API + "summary/" + urllib.parse.quote(keyword)
+    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/6.0'})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+            title = data.get("title", keyword)
+            if "extract" in data and len(data["extract"]) > 20 and title not in explored_list:
+                return title, data["extract"]
+    except Exception:
+        pass
+    return None, None
 
 def explore_world():
-    if target_kw and target_kw not in explored_list:
-        url = WIKI_API + "summary/" + urllib.parse.quote(target_kw)
-        req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.2'})
+    # 模式 A：如果存在你指定的学习方向，优先围绕该方向深挖！
+    if target_directions:
+        chosen_topic = random.choice(target_directions)
+        print(f"🎯 触发定向学习模式，当前锁定方向：【{chosen_topic}】")
+        
+        # A1. 如果上一轮在该方向下产生了未探索的好奇词，顺藤摸瓜查百科
+        if target_kw and target_kw not in explored_list:
+            title, ext = fetch_wiki_summary(target_kw)
+            if title:
+                return f"定向深挖({chosen_topic})：{title}", title, ext
+                
+        # A2. 否则直接去 Google News 搜索该指定方向的最新实时新闻！
+        encoded_topic = urllib.parse.quote(chosen_topic)
+        topic_rss = f"https://google.com{encoded_topic}&hl=zh-CN&gl=MY&ceid=MY:zh-Hans"
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                title = data.get("title", target_kw)
-                if "extract" in data and len(data["extract"]) > 20 and title not in explored_list:
-                    return f"好奇心追问：{title}", title, data["extract"]
+            feed = feedparser.parse(topic_rss)
+            unread = [e for e in feed.entries[:15] if e.get("title", "") not in explored_list]
+            if unread:
+                art = random.choice(unread)
+                title = art.get("title", chosen_topic)
+                summary = re.sub('<[^<]+?>', '', art.get("summary", title))
+                return f"定向新闻({chosen_topic})：{title}", title, summary
         except Exception:
             pass
 
+        # A3. 如果新闻没抓到，直接查指定方向本身的维基百科词条
+        title, ext = fetch_wiki_summary(chosen_topic)
+        if title:
+            return f"定向百科({chosen_topic})：{title}", title, ext
+
+    # 模式 B：无指定任务或定向词条已穷尽时，自动切回自由探索模式
+    if target_kw and target_kw not in explored_list:
+        title, ext = fetch_wiki_summary(target_kw)
+        if title:
+            return f"自由追问：{title}", title, ext
+
     try:
-        feed = feedparser.parse(random.choice(NEWS_RSS))
+        feed = feedparser.parse("https://bbci.co.uk")
         unread = [e for e in feed.entries[:15] if e.get("title", "") not in explored_list]
         if unread:
             art = random.choice(unread)
@@ -56,7 +95,7 @@ def explore_world():
         pass
 
     url = WIKI_API + "random/summary"
-    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/5.2'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/6.0'})
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode('utf-8'))
         title = data.get("title", "未知词条")
@@ -64,21 +103,19 @@ def explore_world():
 
 source_label, raw_title, raw_info = explore_world()
 
-# 4. 直接加载你私人仓库里的专属模型进行独立思考（带原生底座自动兜底）
+# 5. 唤醒你的专属进化大脑进行思考总结
 try:
-    print(f"🧠 正在唤醒你的专属进化大脑：{REPO_ID} ...")
     tokenizer = AutoTokenizer.from_pretrained(REPO_ID, token=HF_TOKEN)
     model = AutoModelForCausalLM.from_pretrained(REPO_ID, token=HF_TOKEN, dtype=torch.float32)
 except Exception:
-    print("🌱 尚未检测到完整合并模型，使用原生 Qwen 1.5B 底座进行探索...")
     FALLBACK_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
     tokenizer = AutoTokenizer.from_pretrained(FALLBACK_MODEL)
     model = AutoModelForCausalLM.from_pretrained(FALLBACK_MODEL, dtype=torch.float32)
 
 sys_p = (
-    "你是一个正在24小时无人值守自主认识世界的白纸AI。阅读新信息后完成两件事：\n"
+    "你是一个正在24小时无人值守自主学习的白纸AI。阅读新信息后完成两件事：\n"
     "1. 用自己的话总结核心事实与感悟（50字以内）。\n"
-    "2. 从中挑出1个【不同于当前标题】的新名词作为下一步【好奇词】（2到5个字）。\n"
+    "2. 从中挑出1个【不同于当前标题】的专业名词作为下一步【好奇词】（2到5个字）。\n"
     "严格按两行输出：\n感悟：总结\n好奇词：新名词"
 )
 messages = [
@@ -100,7 +137,7 @@ for line in reply.split("\n"):
         if 1 < len(kw) <= 8 and kw not in raw_title and kw not in explored_list:
             next_kw = kw
 
-# 5. 更新记忆档案并自动推送回你的 Hugging Face 私人仓库
+# 6. 更新记忆档案并推送回 Hugging Face 私人仓库
 if raw_title not in explored_list: explored_list.append(raw_title)
 if target_kw and target_kw not in explored_list: explored_list.append(target_kw)
 
@@ -120,4 +157,4 @@ api.upload_file(
     repo_type="model",
     commit_message=f"Auto-learn cycle {brain['age_cycles']}: {raw_title}"
 )
-print(f"🌱 [第 {brain['age_cycles']} 次自动进化成功] {source_label} -> 感悟：{thought}")
+print(f"🌱 [第 {brain['age_cycles']} 次进化成功] {source_label} -> 感悟：{thought}")
