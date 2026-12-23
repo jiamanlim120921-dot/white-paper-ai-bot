@@ -2,10 +2,15 @@ name: WhitePaper AI 24x7 Auto Learning
 
 on:
   schedule:
-    # 每 15 分钟自动唤醒一次（UTC 时间）
+    # 每 15 分钟自动唤醒一次
     - cron: '*/15 * * * *'
-  # 允许随时手动点击测试运行
+  # 手动触发时，弹出输入框让你指定本次立刻学习的关键词
   workflow_dispatch:
+    inputs:
+      manual_topic:
+        description: '【可选】输入本次想让它立刻去查并记住的知识/新闻关键词（留空则按自动计划学习）'
+        required: false
+        default: ''
 
 jobs:
   study:
@@ -19,10 +24,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 安装纯本地推理依赖库
+      - name: 安装依赖库
         run: pip install --quiet torch transformers huggingface_hub feedparser accelerate
 
-      - name: 唤醒白纸 AI 上网学习一次
+      - name: 唤醒白纸 AI 上网学习
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MANUAL_TOPIC: ${{ github.event.inputs.manual_topic }}
         run: python auto_learn.py
