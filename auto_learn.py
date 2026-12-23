@@ -13,9 +13,13 @@ MEMORY_FILENAME = "white_paper_brain.json"
 
 api.create_repo(repo_id=REPO_ID, repo_type="model", private=True, exist_ok=True)
 
-# 2. 读取你在 GitHub 设置的“指定学习方向清单”（target_topics.txt）
+# 2. 优先检查是否有你手动输入的临时学习课题，否则读取 target_topics.txt
+manual_topic = os.environ.get("MANUAL_TOPIC", "").strip()
 target_directions = []
-if os.path.exists("target_topics.txt"):
+if manual_topic:
+    target_directions = [manual_topic]
+    print(f"⚡ 收到主人手动指令，优先检索学习：【{manual_topic}】")
+elif os.path.exists("target_topics.txt"):
     with open("target_topics.txt", "r", encoding="utf-8") as f:
         target_directions = [line.strip() for line in f if line.strip()]
 
@@ -30,37 +34,44 @@ except Exception:
 explored_list = brain.setdefault("explored_topics", [])
 target_kw = brain.get("next_curiosity")
 
-# 4. 智能探索引擎（优先执行定向学习任务，无任务则自由探索）
+# 4. 智能探索引擎（修复完整的维基百科与新闻 RSS 接口）
 WIKI_API = "https://" + "zh.wikipedia.org/api/rest_v1/page/"
+NEWS_SEARCH_API = "https://" + "https://google.com"
+BBC_RSS_API = "https://" + "feeds.bbci.co.uk/zhongwen/simp/rss.xml"
 
-def fetch_wiki_summary(keyword):
+def fetch_wiki_summary(keyword, ignore_explored=False):
     url = WIKI_API + "summary/" + urllib.parse.quote(keyword)
-    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/6.0'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/7.0'})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode('utf-8'))
             title = data.get("title", keyword)
-            if "extract" in data and len(data["extract"]) > 20 and title not in explored_list:
-                return title, data["extract"]
+            if "extract" in data and len(data["extract"]) > 20:
+                if ignore_explored or title not in explored_list:
+                    return title, data["extract"]
     except Exception:
         pass
     return None, None
 
 def explore_world():
-    # 模式 A：如果存在你指定的学习方向，优先围绕该方向深挖！
+    # 如果是主人手动输入的关键词，强制优先查维基百科精读，没查到再搜最新新闻
+    if manual_topic:
+        title, ext = fetch_wiki_summary(manual_topic, ignore_explored=True)
+        if title:
+            return f"主人指定学习({manual_topic})：{title}", title, ext
+
+    # 定向学习模式（自动清单或手动新闻检索）
     if target_directions:
         chosen_topic = random.choice(target_directions)
-        print(f"🎯 触发定向学习模式，当前锁定方向：【{chosen_topic}】")
+        print(f"🎯 锁定学习方向：【{chosen_topic}】")
         
-        # A1. 如果上一轮在该方向下产生了未探索的好奇词，顺藤摸瓜查百科
-        if target_kw and target_kw not in explored_list:
+        if not manual_topic and target_kw and target_kw not in explored_list:
             title, ext = fetch_wiki_summary(target_kw)
             if title:
                 return f"定向深挖({chosen_topic})：{title}", title, ext
                 
-        # A2. 否则直接去 Google News 搜索该指定方向的最新实时新闻！
         encoded_topic = urllib.parse.quote(chosen_topic)
-        topic_rss = f"https://google.com{encoded_topic}&hl=zh-CN&gl=MY&ceid=MY:zh-Hans"
+        topic_rss = f"{NEWS_SEARCH_API}{encoded_topic}&hl=zh-CN&gl=MY&ceid=MY:zh-Hans"
         try:
             feed = feedparser.parse(topic_rss)
             unread = [e for e in feed.entries[:15] if e.get("title", "") not in explored_list]
@@ -72,19 +83,18 @@ def explore_world():
         except Exception:
             pass
 
-        # A3. 如果新闻没抓到，直接查指定方向本身的维基百科词条
         title, ext = fetch_wiki_summary(chosen_topic)
         if title:
             return f"定向百科({chosen_topic})：{title}", title, ext
 
-    # 模式 B：无指定任务或定向词条已穷尽时，自动切回自由探索模式
+    # 自由探索模式
     if target_kw and target_kw not in explored_list:
         title, ext = fetch_wiki_summary(target_kw)
         if title:
             return f"自由追问：{title}", title, ext
 
     try:
-        feed = feedparser.parse("https://bbci.co.uk")
+        feed = feedparser.parse(BBC_RSS_API)
         unread = [e for e in feed.entries[:15] if e.get("title", "") not in explored_list]
         if unread:
             art = random.choice(unread)
@@ -95,7 +105,7 @@ def explore_world():
         pass
 
     url = WIKI_API + "random/summary"
-    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/6.0'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'WhitePaperBot/7.0'})
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode('utf-8'))
         title = data.get("title", "未知词条")
